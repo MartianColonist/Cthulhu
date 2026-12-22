@@ -251,6 +251,15 @@ def process_files(input_dir):
             n_L = []
             J = []
 
+            # The ExoMol .broad format labels each record with a broadening recipe code in its
+            # first column. Cthulhu broadening depends only on the lower-state J, which is the
+            # 'a0' recipe. Some broadeners (e.g. CO2 air) use the 'm0' recipe instead, where the
+            # fourth compulsory column is the rotational index m = -J, J, J+1 for the P, Q and R
+            # branches. Use the absolute value of m as the J index so that files without 'a0'
+            # records still give a usable broadening file instead of an empty one.
+            a0_records = []
+            m0_records = []
+
             in_file_path = input_dir + '/' + file
             f_in = open(in_file_path, 'r')
 
@@ -259,13 +268,35 @@ def process_files(input_dir):
                 line = line.strip()
                 line = line.split()
 
-                if ((len(line) == 4) and (line[0] == 'a0')):
+                if (len(line) == 4):
 
-                    gamma_L_0.append(float(line[1]))
-                    n_L.append(float(line[2]))
-                    J.append(float(line[3]))
+                    if (line[0] == 'a0'):
+                        a0_records.append((float(line[3]), float(line[1]), float(line[2])))
+                    elif (line[0] == 'm0'):
+                        m0_records.append((abs(float(line[3])), float(line[1]), float(line[2])))
 
             f_in.close()
+
+            if a0_records:
+                records = a0_records
+            else:
+                # Average the broadening parameters of records that share the same |m|
+                by_J = {}
+                for j, gamma_0, n in m0_records:
+                    by_J.setdefault(j, []).append((gamma_0, n))
+                records = [(j, float(np.mean([g for g, _ in values])), float(np.mean([n for _, n in values])))
+                           for j, values in sorted(by_J.items())]
+
+            if not records:
+                # No records Cthulhu can read (e.g. only a1/a5 broadening recipes). Remove the raw
+                # file so that a header-only .broad cannot reach broadening.read_air.
+                print("Skipping unsupported broadening file:", file)
+                os.remove(in_file_path)
+                continue
+
+            J = [record[0] for record in records]
+            gamma_L_0 = [record[1] for record in records]
+            n_L = [record[2] for record in records]
 
             out_file = './' + file
             f_out = open(out_file, 'w')
